@@ -120,6 +120,7 @@ CONFIGURE_ARGS += \
 	--without-nss \
 	--without-librtmp \
 	--without-ca-path \
+	--without-brotli \
 	--without-libpsl \
 	--without-zstd \
 	--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
