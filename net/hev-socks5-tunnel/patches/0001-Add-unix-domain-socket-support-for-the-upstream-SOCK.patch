@@ -1,0 +1,223 @@
+From 2caa0346b8c87945a2c9d09723d808dd9b0bbd50 Mon Sep 17 00:00:00 2001
+From: Konstantine <shevlakov@132lan.ru>
+Date: Sun, 29 Nov 2026 18:03:49 +0000
+Subject: [PATCH] Add unix domain socket support for the upstream SOCKS5 server
+
+Allow socks5.address to be an absolute path to a unix socket, e.g.
+
+  socks5:
+    address: /run/vless-core.sock
+
+socks5.port is not required in this case. UDP is always relayed over
+TCP (udp-in-tcp) for a unix socket upstream, socks5.udp: 'udp' is
+ignored. Socket mark and TCP fastopen are skipped for unix sockets.
+
+This keeps the SOCKS5 listener off the loopback TCP ports, see
+https://github.com/heiher/hev-socks5-tunnel/issues/297
+---
+ README.md                        |  5 +--
+ conf/main.yml                    |  5 +--
+ src/core/src/hev-socks5-client.c | 54 ++++++++++++++++++++++++++------
+ src/hev-config.c                 | 15 +++++----
+ src/hev-socks5-session.c         |  4 +++
+ 5 files changed, 64 insertions(+), 19 deletions(-)
+
+diff --git a/README.md b/README.md
+index 8d36875..23a1c77 100644
+--- a/README.md
++++ b/README.md
+@@ -134,9 +134,10 @@ tunnel:
+ # pre-down-script: down.sh
+ 
+ socks5:
+-  # Socks5 server port
++  # Socks5 server port (not used with a unix socket address)
+   port: 1080
+-  # Socks5 server address (ipv4/ipv6)
++  # Socks5 server address (ipv4/ipv6), or an absolute path to a unix socket,
++  # e.g. /run/vless-core.sock (UDP is relayed over TCP in this case)
+   address: 127.0.0.1
+   # Socks5 UDP relay mode (tcp|udp)
+   udp: 'udp'
+diff --git a/conf/main.yml b/conf/main.yml
+index 6345943..300c8ae 100644
+--- a/conf/main.yml
++++ b/conf/main.yml
+@@ -30,9 +30,10 @@ tunnel:
+ # pre-down-script: down.sh
+ 
+ socks5:
+-  # Socks5 server port
++  # Socks5 server port (not used with a unix socket address)
+   port: 1080
+-  # Socks5 server address (ipv4/ipv6)
++  # Socks5 server address (ipv4/ipv6), or an absolute path to a unix socket,
++  # e.g. /run/vless-core.sock (UDP is relayed over TCP in this case)
+   address: 127.0.0.1
+   # Socks5 UDP relay mode (tcp|udp)
+   udp: 'udp'
+diff --git a/src/core/src/hev-socks5-client.c b/src/core/src/hev-socks5-client.c
+index 68a30d1..8ff11fd 100644
+--- a/src/core/src/hev-socks5-client.c
++++ b/src/core/src/hev-socks5-client.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <string.h>
++#include <sys/un.h>
+ #include <hev-sys.h>
+ 
+ #include <hev-task.h>
+@@ -269,12 +270,34 @@ hev_socks5_client_read_response (HevSocks5Client *self)
+     return 0;
+ }
+ 
++static int
++hev_socks5_client_socket_unix (void)
++{
++    HevTask *task = hev_task_self ();
++    int fd, res;
++
++    fd = hev_task_io_socket_socket (AF_UNIX, SOCK_STREAM, 0);
++    if (fd < 0)
++        return -1;
++
++    res = hev_task_add_fd (task, fd, POLLIN | POLLOUT);
++    if (res < 0)
++        hev_task_mod_fd (task, fd, POLLIN | POLLOUT);
++
++    return fd;
++}
++
+ int
+ hev_socks5_client_connect (HevSocks5Client *self, const char *addr, int port)
+ {
+     HevSocks5Class *klass;
+-    struct sockaddr_in6 saddr;
++    union
++    {
++        struct sockaddr_in6 in6;
++        struct sockaddr_un un;
++    } saddr;
+     struct sockaddr *sap;
++    socklen_t slen;
+     int addr_family;
+     int timeout;
+     int fd, res;
+@@ -285,14 +308,28 @@ hev_socks5_client_connect (HevSocks5Client *self, const char *addr, int port)
+     hev_socks5_set_timeout (HEV_SOCKS5 (self), timeout);
+ 
+     memset (&saddr, 0, sizeof (saddr));
+-    addr_family = hev_socks5_get_addr_family (HEV_SOCKS5 (self));
+-    res = hev_socks5_name_into_sockaddr6 (addr, port, &saddr, &addr_family);
+-    if (res < 0) {
+-        LOG_I ("%p socks5 client resolve [%s]:%d", self, addr, port);
+-        return -1;
++    if (addr[0] == '/') {
++        if (strlen (addr) >= sizeof (saddr.un.sun_path)) {
++            LOG_I ("%p socks5 client unix path too long %s", self, addr);
++            return -1;
++        }
++        saddr.un.sun_family = AF_UNIX;
++        strcpy (saddr.un.sun_path, addr);
++        slen = sizeof (saddr.un);
++        addr_family = HEV_SOCKS5_ADDR_FAMILY_IPV4;
++        fd = hev_socks5_client_socket_unix ();
++    } else {
++        addr_family = hev_socks5_get_addr_family (HEV_SOCKS5 (self));
++        res = hev_socks5_name_into_sockaddr6 (addr, port, &saddr.in6,
++                                              &addr_family);
++        if (res < 0) {
++            LOG_I ("%p socks5 client resolve [%s]:%d", self, addr, port);
++            return -1;
++        }
++        slen = sizeof (saddr.in6);
++        fd = hev_socks5_socket (SOCK_STREAM);
+     }
+ 
+-    fd = hev_socks5_socket (SOCK_STREAM);
+     if (fd < 0) {
+         LOG_E ("%p socks5 client socket", self);
+         return -1;
+@@ -308,8 +345,7 @@ hev_socks5_client_connect (HevSocks5Client *self, const char *addr, int port)
+         return -1;
+     }
+ 
+-    res = hev_task_io_socket_connect (fd, sap, sizeof (saddr), task_io_yielder,
+-                                      self);
++    res = hev_task_io_socket_connect (fd, sap, slen, task_io_yielder, self);
+     if (res < 0) {
+         LOG_I ("%p socks5 client connect", self);
+         hev_task_del_fd (hev_task_self (), fd);
+diff --git a/src/hev-config.c b/src/hev-config.c
+index 1aa0aa4..478a4fe 100644
+--- a/src/hev-config.c
++++ b/src/hev-config.c
+@@ -238,6 +238,7 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+     const char *mark = NULL;
+     const char *pipe = NULL;
+     const char *tfso = NULL;
++    int unix_path;
+ 
+     if (!base || YAML_MAPPING_NODE != base->type)
+         return -1;
+@@ -280,13 +281,15 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+             tfso = value;
+     }
+ 
+-    if (!port) {
+-        fprintf (stderr, "Can't found socks5.port!\n");
++    if (!addr) {
++        fprintf (stderr, "Can't found socks5.address!\n");
+         return -1;
+     }
+ 
+-    if (!addr) {
+-        fprintf (stderr, "Can't found socks5.address!\n");
++    unix_path = (addr[0] == '/');
++
++    if (!port && !unix_path) {
++        fprintf (stderr, "Can't found socks5.port!\n");
+         return -1;
+     }
+ 
+@@ -296,12 +299,12 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+     }
+ 
+     strncpy (srv.addr, addr, 256 - 1);
+-    srv.port = strtoul (port, NULL, 10);
++    srv.port = port ? strtoul (port, NULL, 10) : 0;
+ 
+     if (pipe && (strcasecmp (pipe, "true") == 0))
+         srv.pipeline = 1;
+ 
+-    if (udpm && (strcasecmp (udpm, "udp") == 0))
++    if (udpm && !unix_path && (strcasecmp (udpm, "udp") == 0))
+         srv.udp_in_udp = 1;
+ 
+     if (udpa)
+diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
+index 1d0360c..2e89a60 100644
+--- a/src/hev-socks5-session.c
++++ b/src/hev-socks5-session.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <string.h>
++#include <sys/socket.h>
+ 
+ #include "hev-utils.h"
+ #include "hev-logger.h"
+@@ -139,6 +140,9 @@ hev_socks5_session_bind (HevSocks5 *self, int fd, const struct sockaddr *dest)
+ 
+     LOG_D ("%p socks5 session bind", self);
+ 
++    if (dest->sa_family == AF_UNIX)
++        return 0;
++
+     srv = hev_config_get_socks5_server ();
+     mark = srv->mark;
+ 
+-- 
+2.43.0
+
