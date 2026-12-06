@@ -862,10 +862,15 @@ send_update() {
 
 get_current_ip () {
 	# $1	Name of Variable to store current IP
-	local ip_var data retries
+	local ip_var data retries flags skip_re
 	ip_var="$1"
 	data=""
 	retries=0
+	# Skip f000::/4 (consistent with the later IP validation) to avoid selecting ULA addresses,
+	# unless non-public IPs are allowed, in which case use "^$" to filter out nothing
+	skip_re="^f"
+	[ "$upd_privateip" = 1 ] && skip_re="^$"
+	[ "$use_ipv6" = 1 ] && flags="-deprecated"
 
 	# Validate input
 	if [ -z "$ip_var" ]; then
@@ -888,9 +893,8 @@ get_current_ip () {
 			[ -z "$ip_interface" ] && { write_log 12 "get_current_ip: 'ip_interface' not set for source 'interface'"; return 2; }
 			# Test for alias interfaces e.g. "@wan6"; get the effective layer 3 interface
 			[ "${ip_interface#*'@'}" != "$ip_interface" ] && network_get_device ip_interface "$ip_interface"
-			write_log 7 "#> ip -o -$((use_ipv6 ? 6 : 4)) -br -js addr show dev '$ip_interface' scope global | $jsonfilter -e '@[0].addr_info[0].local'"
-			[ "$use_ipv6" -eq 0 ] && data=$(ip -o -4 -br -js addr show dev "$ip_interface" scope global | "$jsonfilter" -e '@[0].addr_info[0].local')
-			[ "$use_ipv6" -eq 1 ] && data=$(ip -o -6 -br -js addr show dev "$ip_interface" scope global | "$jsonfilter" -e '@[0].addr_info[0].local')
+			write_log 7 "#> ip -o -$((use_ipv6 ? 6 : 4)) -br -js addr show dev '$ip_interface' scope global $flags | $jsonfilter -e '@[0].addr_info[*].local' | grep -vi '$skip_re' | head -n 1"
+			data=$(ip -o -$((use_ipv6 ? 6 : 4)) -br -js addr show dev "$ip_interface" scope global $flags | "$jsonfilter" -e '@[0].addr_info[*].local' | grep -vi "$skip_re" | head -n 1)
 			[ -n "$data" ] && write_log 7 "Current IP '$data' detected on interface '$ip_interface'"
 			;;
 		"script")
@@ -1044,13 +1048,14 @@ get_registered_ip() {
 		__RUNPROG="$__PROG $lookup_host >$DATFILE 2>$ERRFILE"
 		__PROG="hostip"
 	elif [ -n "$NSLOOKUP" ]; then	# last use BusyBox nslookup
+		[ $use_ipv6 -eq 1 ] && lookup_type="-type=aaaa" || lookup_type="-type=a"
 		NSLOOKUP_MUSL=$($(command -v nslookup) localhost 2>&1 | grep -F "(null)")	# not empty busybox compiled with musl
 		[ $force_dnstcp -ne 0 ] && \
 			write_log 14 "Busybox nslookup - no support for 'DNS over TCP'"
 		[ -n "$NSLOOKUP_MUSL" -a -n "$dns_server" ] && \
 			write_log 14 "Busybox compiled with musl - nslookup don't support the use of DNS Server"
 
-		__RUNPROG="$NSLOOKUP $lookup_host $dns_server >$DATFILE 2>$ERRFILE"
+		__RUNPROG="$NSLOOKUP $lookup_type $lookup_host $dns_server >$DATFILE 2>$ERRFILE"
 		__PROG="BusyBox nslookup"
 	else	# there must be an error
 		write_log 12 "Error in 'get_registered_ip()' - no supported Name Server lookup software accessible"
