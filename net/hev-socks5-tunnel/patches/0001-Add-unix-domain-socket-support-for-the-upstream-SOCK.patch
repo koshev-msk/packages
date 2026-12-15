@@ -1,6 +1,6 @@
-From 2caa0346b8c87945a2c9d09723d808dd9b0bbd50 Mon Sep 17 00:00:00 2001
-From: Konstantine <shevlakov@132lan.ru>
-Date: Sun, 29 Nov 2026 18:03:49 +0000
+From db17698e663710030e20e26b68fed929853aec4f Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Tue, 15 Dec 2026 03:11:31 +0000
 Subject: [PATCH] Add unix domain socket support for the upstream SOCKS5 server
 
 Allow socks5.address to be an absolute path to a unix socket, e.g.
@@ -23,7 +23,7 @@ https://github.com/heiher/hev-socks5-tunnel/issues/297
  5 files changed, 64 insertions(+), 19 deletions(-)
 
 diff --git a/README.md b/README.md
-index 8d36875..23a1c77 100644
+index d026528..84f4c27 100644
 --- a/README.md
 +++ b/README.md
 @@ -134,9 +134,10 @@ tunnel:
@@ -40,7 +40,7 @@ index 8d36875..23a1c77 100644
    # Socks5 UDP relay mode (tcp|udp)
    udp: 'udp'
 diff --git a/conf/main.yml b/conf/main.yml
-index 6345943..300c8ae 100644
+index 8d20c2d..d56cfd7 100644
 --- a/conf/main.yml
 +++ b/conf/main.yml
 @@ -30,9 +30,10 @@ tunnel:
@@ -150,10 +150,10 @@ index 68a30d1..8ff11fd 100644
          LOG_I ("%p socks5 client connect", self);
          hev_task_del_fd (hev_task_self (), fd);
 diff --git a/src/hev-config.c b/src/hev-config.c
-index 1aa0aa4..478a4fe 100644
+index 692dbdb..b3bff22 100644
 --- a/src/hev-config.c
 +++ b/src/hev-config.c
-@@ -238,6 +238,7 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+@@ -239,6 +239,7 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
      const char *mark = NULL;
      const char *pipe = NULL;
      const char *tfso = NULL;
@@ -161,7 +161,7 @@ index 1aa0aa4..478a4fe 100644
  
      if (!base || YAML_MAPPING_NODE != base->type)
          return -1;
-@@ -280,13 +281,15 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+@@ -281,13 +282,15 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
              tfso = value;
      }
  
@@ -181,7 +181,7 @@ index 1aa0aa4..478a4fe 100644
          return -1;
      }
  
-@@ -296,12 +299,12 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
+@@ -297,12 +300,12 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
      }
  
      strncpy (srv.addr, addr, 256 - 1);
@@ -197,18 +197,18 @@ index 1aa0aa4..478a4fe 100644
  
      if (udpa)
 diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
-index 1d0360c..2e89a60 100644
+index 8745578..5669352 100644
 --- a/src/hev-socks5-session.c
 +++ b/src/hev-socks5-session.c
-@@ -8,6 +8,7 @@
-  */
+@@ -9,6 +9,7 @@
  
+ #include <errno.h>
  #include <string.h>
 +#include <sys/socket.h>
  
- #include "hev-utils.h"
- #include "hev-logger.h"
-@@ -139,6 +140,9 @@ hev_socks5_session_bind (HevSocks5 *self, int fd, const struct sockaddr *dest)
+ #include <hev-task.h>
+ #include <hev-task-io.h>
+@@ -163,6 +164,9 @@ hev_socks5_session_bind (HevSocks5 *self, int fd, const struct sockaddr *dest)
  
      LOG_D ("%p socks5 session bind", self);
  
