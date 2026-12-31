@@ -65,7 +65,7 @@ diff -Naur modemmanager-1.24.0/src/plugins/fm350gl/77-mm-fm350gl.rules modemmana
 diff -Naur modemmanager-1.24.0/src/plugins/fm350gl/mm-broadband-bearer-fm350gl.c modemmanager-1.24.0-patched/src/plugins/fm350gl/mm-broadband-bearer-fm350gl.c
 --- modemmanager-1.24.0/src/plugins/fm350gl/mm-broadband-bearer-fm350gl.c	1970-01-01 03:00:00.000000000 +0300
 +++ modemmanager-1.24.0-patched/src/plugins/fm350gl/mm-broadband-bearer-fm350gl.c	2026-08-16 21:50:49.320840478 +0300
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,701 @@
 +/*
 + * This program is free software; you can redistribute it and/or modify
 + * it under the terms of the GNU General Public License as published by
@@ -601,14 +601,20 @@ diff -Naur modemmanager-1.24.0/src/plugins/fm350gl/mm-broadband-bearer-fm350gl.c
 +    c= g_strv_length(data);
 +
 +
-+    if (c<30) { g_task_return_new_error(task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED, "Couldn't match +cgcontrdp reply");  g_object_unref (task); return; }
++    if (c < 7) {
++        g_task_return_new_error(task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                               "Couldn't match +cgcontrdp reply (too few fields: %d)", c);
++        g_strfreev(data);
++        g_object_unref(task);
++        return;
++    }
 +
-+    dns1=data[5];
-+    dns2=data[6];
-+    dnsv61=data[28];
-+    dnsv62=data[29];
-+    gw = data[4];
-+    g_free(data);
++    gw     = (c > 4)  ? g_strdup(data[4])  : NULL;
++    dns1   = g_strdup(data[5]);
++    dns2   = g_strdup(data[6]);
++    dnsv61 = (c > 28) ? g_strdup(data[28]) : NULL;
++    dnsv62 = (c > 29) ? g_strdup(data[29]) : NULL;
++    g_strfreev(data);
 +
 +    /* Prefer the real gateway reported by AT+CGCONTRDP; only fall
 +     * back to the address-derived guess (already set in parse_ip)
